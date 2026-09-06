@@ -5,7 +5,6 @@ import sys
 import time
 from collections import deque
 from functools import reduce
-from logging import log
 from typing import Self
 
 LOG_DEBUG = 0
@@ -387,20 +386,6 @@ class Evaluation:
 
         groups_enabled = self._current_player == player
 
-        # TODO : grouper les cellules
-        # - pour une cellule
-        #   - verifier si voisine visited
-        #       - si 1 : groupe de cette cellule
-        #       - si 2+ : groupe cellule 1 + ajouter association de tous les groupes
-        #       - si 0 : nouveau groupe
-        # - structure donnée : groups = list[int] = -1 * MAX_CELL
-        #       - groups[id_group]=id_group
-        #       - groups[3]=3 => le group 3 existe (et commence par la cellule 3)
-        #       - groups[15]=5 => le group 15 doit être fusionné avec groupe 5
-        #       - groups[X]=-1 => pas un group
-        # - écrire n° group de chaque case à la fin
-        # - dans voronoi => faire aussi voronoi/group
-
         origin = self._state.get_head(player)
         paths[origin] = [origin]
         remaining = deque()
@@ -461,7 +446,6 @@ class Evaluation:
                 self._group_size[player][resolved_group_id] += 1
             timer.stop_step("group_resolution")
             # timer.print_step("group_resolution")
-            # debug(f"Group resolution complete, {len(self._groups_ids[player])} group(s) detected")
 
         timer.stop_step(step)
         # timer.print_step(step)
@@ -483,7 +467,6 @@ class Evaluation:
 
             controlling_player = min(self._distances_by_player.keys(),
                                      key=lambda p: self._distances_by_player[p][cell] * 10 + self._players_order[p]
-                                     # + (1 if self._current_player != player else 0) # TODO +1 aux adversaire pour compenser depth = 1 => à améliorer
                                      )
             if self._distances_by_player[controlling_player][cell] == MAX_CELL:
                 continue
@@ -587,83 +570,6 @@ class Evaluation:
         return self.score(player) > other_score
 
 
-def choose_based_on_evaluation(me: int, state: State, depth=0, move_before='') -> tuple[int, Evaluation | None]:
-    moves = state.get_valid_moves_for_player(me)
-
-    best_move = D_UP
-    best_evaluation = None
-    for move in moves:
-        state_with_player_move = state.with_player_move(me, move)
-
-        for player_delta in range(1, state_with_player_move.nb_players):
-            player = (me + player_delta) % state_with_player_move.nb_players
-            if not state_with_player_move.is_player_alive(player):
-                continue
-            state_with_player_move = guess_player_next_move(player, state_with_player_move)
-
-        move_id = f'{move_before}{direction_str(move)}'
-        timer.start_step(move_id)
-        if depth == 0:
-            if TIME_CUTOFF and timer.elapsed_time_ratio() > 0.80:
-                debug(f'Time almost out: {timer.elapsed_time_ratio() * 100:.2f} % '
-                      f'({timer.elapsed_time() * 1000:.2f} ms)', LOG_ERROR)
-                break
-            evaluation = Evaluation(state_with_player_move, me)
-            evaluation.compute_all(move_id)
-            evaluation.paint(move_id)
-        else:
-            _, evaluation = choose_based_on_evaluation(me, state_with_player_move, depth - 1,
-                                                                               f'{move_id}_')
-
-        if not best_evaluation or (evaluation and evaluation.is_better(me, best_evaluation)):
-            debug(f'Evaluation for {move_before}{direction_str(move)} ({evaluation.score(me) if evaluation else "None"}) is better '
-                  f'than for {move_before}{direction_str(best_move)} ({best_evaluation.score(me) if best_evaluation else "None"})')
-            best_move, best_evaluation = move, evaluation
-        timer.stop_step(move_id)
-        timer.print_step(move_id)
-
-    return best_move, best_evaluation
-
-
-def guess_player_next_move(player: int, origin_state: State) -> State:
-    player_last_move = origin_state.last_move[player]
-    debug(f'player {player} last move was {direction_str(player_last_move)}')
-    valid_moves_for_player = origin_state.get_valid_moves_for_player(player)
-
-    if not valid_moves_for_player:
-        debug(f'assume {player} dies')
-        return origin_state.kill(player)
-
-    best_move = valid_moves_for_player[0]
-    best_state = origin_state.with_player_move(player, best_move)
-    best_score = score_for_other_player(player, best_state, best_move == player_last_move)
-
-    for move in valid_moves_for_player[1:]:
-        state = origin_state.with_player_move(player, move)
-        score = score_for_other_player(player, state, move == player_last_move)
-        if score > best_score:
-            best_move, best_state, best_score = move, state, score
-
-    if LOG_THRESHOLD <= LOG_DEBUG:
-        if best_score == [0]:
-            debug(f"Last move for {player} o7")
-        elif best_score == [2]:
-            debug(f"Assuming {player} will keep going {direction_str(best_move)}")
-        else:
-            debug(f"Player {player} cannot go {direction_str(player_last_move)}, will go {direction_str(best_move)} instead")
-
-    return best_state
-
-def score_for_other_player(player: int, state: State, same_as_last_move: bool) -> list[int]:
-    valid_moves_for_player = state.get_valid_moves_for_player(player)
-    if not valid_moves_for_player:
-        return [0]
-    elif same_as_last_move:
-        return [2]
-    else:
-        return [1]
-
-
 
 class MiniMaxNode:
 
@@ -691,7 +597,6 @@ class MiniMaxNode:
     def evaluate(self) -> Evaluation:
         evaluation = Evaluation(self.after_move_state, self.me)
         evaluation.compute_all(self.id)
-        evaluation.paint(self.id)
         self.score = evaluation.score(self.me)
         return evaluation
 
@@ -770,7 +675,9 @@ def recursive_minimax(
             debug(f'Temps dépassé pour {node.id} : {timer.elapsed_time_ratio() * 100:.2f}', LOG_ERROR)
             node.score = [-9e99]
             return node
-        node.evaluate()
+        evaluation = node.evaluate()
+        evaluation.paint(node.id)
+        debug(f'recursive_minimax : node={node.id} score={node.score}', LOG_INFO)
         return node
 
     children = node.compute_children()
@@ -875,12 +782,10 @@ def game_loop():
         timer.reset()
 
         free_cells = state.count_free_cells()
-        debug(f"Free cell count: {free_cells}") # 350 > depth 2 OK
+        minimax_depth = compute_minimax_depth_from_nb_free_cells(free_cells)
+        debug(f"Depth from free cells: {free_cells} free cells => depth {minimax_depth}", LOG_INFO)
 
-        # direction, _ = choose_based_on_evaluation(me, state, 1 if free_cells > 350 else 2)
-        cells = compute_minimax_depth_from_nb_free_cells(free_cells)
-        debug(f"Depth from free cells: {free_cells} free cells => depth {cells}", LOG_INFO)
-        direction, _ = minimax(me, state, cells)
+        direction, _ = minimax(me, state, minimax_depth)
 
         moves_for_player = state.get_valid_moves_for_player(me)
 
