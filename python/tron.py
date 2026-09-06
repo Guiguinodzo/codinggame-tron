@@ -5,6 +5,7 @@ import sys
 import time
 from collections import deque
 from functools import reduce
+from logging import log
 from typing import Self
 
 LOG_DEBUG = 0
@@ -325,6 +326,7 @@ class Evaluation:
     _groups_ids: list[list[int]]
     """For each player, the list of all its group's ids"""
     _group_size: list[list[int]]
+    """For each player, for each group, the number of cell in that group"""
 
     _voronoi_count_by_player_by_group: list[list[int]]
     """For each player, for each group, the count of cells controlled by that player"""
@@ -344,12 +346,14 @@ class Evaluation:
         self._controlled_by_player = {}
         self._paths_by_player = {}
         self._borders = {}
-        self._players_order = [(current_player + i) % state.nb_players for i in range(1, state.nb_players + 1)]
-        self._groups = [[-1] * MAX_CELL] * state.nb_players
-        self._groups_ids = [[]] * state.nb_players
-        self._voronoi_count_by_player_by_group = [[]] * state.nb_players
-        self._voronoi_adjacent_count_by_player_by_group = [[]] * state.nb_players
-        self._free_adjacent_count_by_player = [[0]*MAX_CELL] * state.nb_players
+        nb_players = state.nb_players
+        self._players_order = [(current_player + i) % nb_players for i in range(1, nb_players + 1)]
+        self._groups = [[-1] * MAX_CELL for _ in range(nb_players)]
+        self._groups_ids = [[] for _ in range(nb_players)] * nb_players
+        self._group_size = [[0] * MAX_CELL for _ in range(nb_players)]
+        self._voronoi_count_by_player_by_group = [[]  for _ in range(nb_players)]
+        self._voronoi_adjacent_count_by_player_by_group = [[] for _ in range(nb_players)]
+        self._free_adjacent_count_by_player = [[0] * MAX_CELL  for _ in range(nb_players)]
 
     def get_borders(self, player: int) -> dict[int, VoronoiBorder] | None:
         return self._borders[player] if player in self._borders else None
@@ -368,7 +372,7 @@ class Evaluation:
         self._compute_voronoi()
 
         timer.stop_step(step_compute_all)
-        timer.print_step(step_compute_all)
+        # timer.print_step(step_compute_all)
 
     def _compute_distance_for_all(self):
         for player in self._state.get_alive_players():
@@ -403,9 +407,6 @@ class Evaluation:
         for adjacent in self._state.get_valid_adjacent(origin):
             if self._state.is_free(adjacent):
                 remaining.appendleft((adjacent, [origin], 1))
-
-        self._groups[player] = [-1] * MAX_CELL
-        self._group_size = [[0]*MAX_CELL] * self._state.nb_players
 
         visited = [False] * MAX_CELL
         while remaining:
@@ -459,11 +460,11 @@ class Evaluation:
                 self._groups[player][cell] = resolved_group_id
                 self._group_size[player][resolved_group_id] += 1
             timer.stop_step("group_resolution")
-            timer.print_step("group_resolution")
-            debug(f"Group resolution complete, {len(self._groups_ids[player])} group(s) detected")
+            # timer.print_step("group_resolution")
+            # debug(f"Group resolution complete, {len(self._groups_ids[player])} group(s) detected")
 
         timer.stop_step(step)
-        timer.print_step(step)
+        # timer.print_step(step)
 
     def _compute_voronoi(self):
         step = "evaluation.compute_voronoi"
@@ -507,7 +508,7 @@ class Evaluation:
                     self._set_border(controlling_player, cell, left_player, left_cell)
 
         timer.stop_step(step)
-        timer.print_step(step)
+        # timer.print_step(step)
 
     def _set_border(self, player_a, cell_a, player_b, cell_b):
         border_a = self._borders.setdefault(player_a, {}).setdefault(cell_a, VoronoiBorder(player_a))
@@ -548,6 +549,8 @@ class Evaluation:
         # - En 1v1, si voronoi < à celui de l'adversaire (on va perdre) : viser le plus grand espace sans prendre en compte voronoi
         # - comparer voronoi(me) vs max(voronoi(e IN enemi))
 
+        largest_group = max(self._group_size[player])
+
         voronoi_count_by_group = self._voronoi_count_by_player_by_group[player]
         voronoi_score = max(voronoi_count_by_group) if len(voronoi_count_by_group) > 0 else 0
 
@@ -574,9 +577,9 @@ class Evaluation:
                 if distance < min_border_distance:
                     min_border_distance = distance
 
-        self._score = [ voronoi_score, voronoi_adjacent_count_score, -1 * min_border_distance]
+        self._score = [ voronoi_score, largest_group, voronoi_adjacent_count_score, -1 * min_border_distance]
 
-        return self._score
+        return self._score if self._score else []
 
     def is_better(self, player, other) -> bool:
         other_score = other.score(self._current_player)
@@ -726,11 +729,13 @@ def minimax(me: int, state: State, depth=0) -> tuple[int, Evaluation | None]:
 
     for node in origin_nodes:
         recursive_minimax(node, depth)
+        debug(f"minimax : {node.id} = {node.score}", LOG_INFO)
         if best_score is None or node.score > best_score:
+            debug(f"minimax : {node.id} ({node.score}) is better than {best_node.id if best_node else 'None'} ({best_score})", LOG_INFO)
             best_score = node.score
             best_node = node
 
-    return (best_node.move, None) if best_node else (D_DOWN, None)
+    return (best_node.move, None) if best_node and best_node.move else (D_DOWN, None)
 
 def recursive_minimax(
         node: MiniMaxNode,
@@ -746,7 +751,7 @@ def recursive_minimax(
     :param depth_above: profondeur du niveau appelant N+1
     :param alpha: Valeur maximum pour un node Min
     :param beta: Valeur minimum pour un node Max
-    :return:
+    :return: le node
     """
     if alpha is None:
         alpha = [-9e99]
@@ -761,6 +766,10 @@ def recursive_minimax(
     debug(f'recursive_minimax : node={node.id} max_depth={max_depth} depth={depth_above}->{depth} alpha={alpha} beta={beta} ')
 
     if depth == max_depth: # leaf
+        if timer.elapsed_time_ratio() > .8:
+            debug(f'Temps dépassé pour {node.id} : {timer.elapsed_time_ratio() * 100:.2f}', LOG_ERROR)
+            node.score = [-9e99]
+            return node
         node.evaluate()
         return node
 
@@ -817,14 +826,16 @@ def recursive_minimax(
     return node
 
 def compute_minimax_depth_from_nb_free_cells(nb_free_cells: int) -> int:
-    if nb_free_cells > 300:
+    if nb_free_cells > 350:
         return 0
-    elif nb_free_cells > 250:
+    elif nb_free_cells > 220:
         return 1
-    elif nb_free_cells > 100:
+    elif nb_free_cells > 150:
         return 2
-    else:
+    elif nb_free_cells > 50:
         return 3
+    else:
+        return 4
 
 
 
@@ -867,7 +878,9 @@ def game_loop():
         debug(f"Free cell count: {free_cells}") # 350 > depth 2 OK
 
         # direction, _ = choose_based_on_evaluation(me, state, 1 if free_cells > 350 else 2)
-        direction, _ = minimax(me, state, compute_minimax_depth_from_nb_free_cells(free_cells))
+        cells = compute_minimax_depth_from_nb_free_cells(free_cells)
+        debug(f"Depth from free cells: {free_cells} free cells => depth {cells}", LOG_INFO)
+        direction, _ = minimax(me, state, cells)
 
         moves_for_player = state.get_valid_moves_for_player(me)
 
@@ -876,7 +889,7 @@ def game_loop():
                   f"{[direction_str(m) for m in moves_for_player]}", LOG_WARN)
             direction = moves_for_player[0]
 
-        timer.print_elapsed()
+        timer.print_elapsed(LOG_INFO)
         debug(f"Going {direction_str(direction)}\n", LOG_INFO)
 
         # le simulateur va attendre ce log
