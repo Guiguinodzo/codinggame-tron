@@ -820,12 +820,10 @@ if not on_codingame:
     PAINT_ENABLED = True
     PRINT_ADJUSTED = True
     TIME_CUTOFF = False
-    DEPTH=2
 else:
     debug("On codingame, log lvl = INFO", LOG_INFO)
     PRINT_ADJUSTED = False
     PAINT_ENABLED = False
     TIME_CUTOFF = True
-    DEPTH=1
 
 game_loop()
